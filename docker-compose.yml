@@ -1,0 +1,63 @@
+services:
+  sentinel_db:
+    image: postgres:16-alpine
+    container_name: sentinel_db
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password123}
+      POSTGRES_DB: ${POSTGRES_DB:-sentinel}
+    ports:
+      - "5432:5432"
+    volumes:
+      - sentinel_db_data:/var/lib/postgresql/data
+
+  sentinel_graph:
+    image: neo4j:5-community
+    container_name: sentinel_graph
+    restart: always
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-password123}
+    volumes:
+      - sentinel_graph_data:/data
+
+  sentinel_api:
+    build: 
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: sentinel_api
+    depends_on:
+      - sentinel_db
+      - sentinel_graph
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+
+  sentinel_web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: sentinel_web
+    depends_on:
+      - sentinel_api
+    environment:
+      - WATCHPACK_POLLING=true
+      - CHOKIDAR_USEPOLLING=true
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - node_modules_cache:/app/node_modules
+      - next_build_cache:/app/.next
+
+volumes:
+  sentinel_db_data:
+  sentinel_graph_data:
+  node_modules_cache:
+  next_build_cache:

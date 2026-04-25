@@ -1,0 +1,125 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* --- PALETA ACTIVA: CYBER TACTICAL (BLUE/INDIGO) --- */
+    /* Modifica el primer número (HUE) para cambiar el color de TODA la aplicación */
+    --primary-hue: 232;
+    --primary-sat: 75%;
+    
+    --background: var(--primary-hue), 20%, 98%; /* Light/Neutral bg */
+    --surface: var(--primary-hue), 25%, 100%;    /* White surface */
+    --surface-dark: var(--primary-hue), 35%, 10%; /* Dark surface for War Rooms */
+    
+    --primary: var(--primary-hue), var(--primary-sat), 55%;
+    --primary-foreground: var(--primary-hue), 20%, 100%;
+    
+    --text-main: var(--primary-hue), 30%, 15%; /* Sustituto dinámico de slate-900 */
+    --text-muted: var(--primary-hue), 15%, 50%; /* Sustituto dinámico de slate-400/500 */
+    
+    --accent-success: 142, 70%, 45%; 
+    --accent-warning: 38, 92%, 50%;
+    --accent-destructive: 0, 84%, 60%;
+    
+    --border: var(--primary-hue), 20%, 90%;
+    --radius: 2rem;
+    
+    /* GLASS EFFECT DEFAULTS */
+    --glass-opacity: 0.8;
+    --glass-blur: 16px;
+  }
+
+  /* PRESET: CRIMSON FORENSICS (SOLO DESCOMENTAR PARA PROBAR) */
+  /*
+  :root {
+    --primary-hue: 0;
+    --primary-sat: 75%;
+  }
+  */
+
+  /* PRESET: EMERALD AUDITOR (SOLO DESCOMENTAR PARA PROBAR) */
+  /*
+  :root {
+    --primary-hue: 155;
+    --primary-sat: 75%;
+  }
+  */
+
+  body {
+    @apply bg-[hsl(var(--background))] text-slate-900 antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+@layer components {
+  .glass-panel {
+    @apply backdrop-blur-[var(--glass-blur)] border border-white/20 shadow-2xl;
+    background-color: hsla(var(--surface), var(--glass-opacity));
+  }
+
+  .glass-panel-dark {
+    @apply backdrop-blur-[var(--glass-blur)] border border-white/5 shadow-2xl;
+    background-color: hsla(var(--surface-dark), 0.95);
+  }
+
+  .btn-primary {
+    background-color: hsl(var(--primary));
+    color: hsl(var(--primary-foreground));
+    @apply px-6 py-3 rounded-[var(--radius)] font-bold transition-all active:scale-95 shadow-xl hover:brightness-110;
+  }
+
+  .card-institucional {
+    background-color: hsl(var(--surface));
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius);
+    padding: 1.5rem;
+    @apply shadow-sm transition-all duration-500 hover:shadow-2xl hover:shadow-[hsla(var(--primary),0.08)] hover:-translate-y-1.5 hover:border-[hsla(var(--primary),0.2)];
+  }
+
+  /* --- TIPOGRAFÍA INSTITUCIONAL SENTINEL --- */
+  .title-h1 {
+    @apply text-3xl font-black text-[hsl(var(--text-main))] tracking-tight;
+  }
+  
+  .title-h2 {
+    @apply text-sm font-black text-[hsl(var(--text-main))] uppercase tracking-tighter italic;
+  }
+  
+  .text-kpi {
+    @apply text-4xl lg:text-5xl font-black text-[hsl(var(--text-main))] tracking-tighter leading-none;
+  }
+  
+  .label-sm {
+    @apply text-[10px] font-black text-[hsl(var(--text-muted))] uppercase tracking-[0.2em];
+  }
+  
+  .body-text {
+    @apply text-xs font-medium text-[hsl(var(--text-muted))] leading-relaxed;
+  }
+}
+
+/* Custom Scrollbar for Premium Look */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: hsla(var(--primary), 0.2);
+  border-radius: 10px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsla(var(--primary), 0.5);
+}
+
+.animate-pulse-subtle {
+  animation: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .7; }
+}
