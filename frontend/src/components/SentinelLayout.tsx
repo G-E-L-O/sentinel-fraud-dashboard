@@ -14,7 +14,7 @@ export default function SentinelLayout({ children }: { children: React.ReactNode
   const pathname = usePathname();
 
   return (
-    <div className="flex flex-col h-screen overflow-hidden bg-[#f9fafb]">
+    <div className="flex flex-col h-screen overflow-hidden bg-slate-50">
       {/* STRIPE-STYLE PREMIUM DARK HEADER */}
       <header className="h-16 bg-[#0a0a0b] flex items-center justify-between px-6 flex-shrink-0 text-white z-20 shadow-md border-b border-slate-900">
         {/* Left: Logo */}
@@ -130,9 +130,9 @@ export default function SentinelLayout({ children }: { children: React.ReactNode
 
       <div className="flex flex-1 overflow-hidden">
         {/* Main Dashboard Area - Expanded Full Width */}
-        <main className="flex-1 flex flex-col min-w-0 overflow-hidden bg-slate-50/50">
+        <main className="flex-1 flex flex-col min-w-0 overflow-hidden bg-slate-50">
           {/* Scrollable Content */}
-          <div className="flex-1 overflow-y-auto p-4 lg:px-6 lg:py-6">
+          <div className="flex-1 overflow-y-auto">
             {children}
           </div>
         </main>

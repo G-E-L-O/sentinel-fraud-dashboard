@@ -68,3 +68,14 @@ class DashboardStats(BaseModel):
     under_review: int
     avg_risk_score: float
     risk_distribution: dict # { "Low": 50, "Medium": 20, "High": 5 }
+
+# AI Configuration
+class AIConfig(BaseModel):
+    node_jump: int = 74
+    llm_strictness: int = 88
+    anomaly_threshold: int = 62
+
+class AIConfigUpdate(BaseModel):
+    node_jump: Optional[int] = None
+    llm_strictness: Optional[int] = None
+    anomaly_threshold: Optional[int] = None

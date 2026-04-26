@@ -1,378 +1,346 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
-  Zap, Shield, Globe, Activity, Fingerprint, 
-  ArrowRight, TrendingUp, AlertCircle, Database, 
-  FileCheck, Cpu, Network, User as UserIcon,
-  CheckCircle2, X, CreditCard, Search
+  Shield, Globe, Activity, Fingerprint, 
+  Search, Loader2, Layers, ChevronDown, ChevronUp, 
+  Terminal, Cpu, Network, User as UserIcon, CreditCard,
+  CheckCircle2, X
 } from "lucide-react";
-import Link from 'next/link';
 import { useLanguage } from '@/context/LanguageContext';
-import { useFraud } from '@/context/FraudContext';
+import { useFraud, APITransaction } from '@/context/FraudContext';
 import RiskDonut from '@/components/RiskDonut';
 
 export default function RiskAnalysisPage() {
   const { t } = useLanguage();
-  const { alerts, selectedAlert, setSelectedAlert } = useFraud();
+  const { 
+    alerts, transactions,
+    selectedAlert, setSelectedAlert, 
+    loading, stats, aiConfig, updateAIConfig, resolveAlert
+  } = useFraud();
   
-  // View mode state
-  const [viewMode, setViewMode] = useState<'global' | 'individual'>('global');
-  
-  // Local state for sidebar search if desired, or just list
-  const [searchTerm, setSearchTerm] = useState('');
+  const [filter, setFilter] = useState<'all' | 'flagged' | 'approved'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [minRisk, setMinRisk] = useState(0);
+  const [expandedUsers, setExpandedUsers] = useState<Set<string>>(new Set());
 
-  // Simulation states for sliders
-  const [sensitivity, setSensitivity] = useState(74);
-  const [llmStrictness, setLlmStrictness] = useState(88);
-  const [anomalyThreshold, setAnomalyThreshold] = useState(62);
+  const [localConfig, setLocalConfig] = useState(aiConfig);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isResolving, setIsResolving] = useState(false);
+  const debounceTimer = useRef<NodeJS.Timeout | null>(null);
 
-  // Auto-switch to individual if an alert is selected and we navigate here
-  useEffect(() => {
-    if (selectedAlert) {
-      setViewMode('individual');
-    }
-  }, []);
+  useEffect(() => { setLocalConfig(aiConfig); }, [aiConfig]);
 
-  const handleResolve = (status: string) => {
-    if (!selectedAlert) return;
-    alert(`Case ${selectedAlert.user_id} resolved as ${status.toUpperCase()}`);
-    // In a real app, remove from list or update backend
-    setSelectedAlert(null);
-    setViewMode('global');
+  const syncConfig = (newConfig: Partial<typeof aiConfig>) => {
+    setIsSaving(true);
+    if (debounceTimer.current) clearTimeout(debounceTimer.current);
+    debounceTimer.current = setTimeout(async () => {
+      await updateAIConfig(newConfig);
+      setIsSaving(false);
+    }, 1000);
   };
 
-  // Filter alerts for the mini-sidebar
-  const filteredAlerts = alerts.filter(a => 
-    a.user.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    a.user_id.toLowerCase().includes(searchTerm.toLowerCase())
-  ).slice(0, 10); // Limit to top 10 for performance/UI
+  const handleSliderChange = (key: keyof typeof aiConfig, value: number) => {
+    const updated = { ...localConfig, [key]: value };
+    setLocalConfig(updated);
+    syncConfig({ [key]: value });
+  };
+
+  const handleResolveAction = async (status: string) => {
+    if (!selectedAlert) return;
+    setIsResolving(true);
+    try {
+      await resolveAlert(selectedAlert.id, status);
+    } finally {
+      setIsResolving(false);
+    }
+  };
+
+  const consolidatedData = useMemo(() => {
+    let filtered = [...transactions];
+    if (filter === 'flagged') filtered = filtered.filter(tx => tx.status === 'FLAGGED' || tx.risk_score > 0.6);
+    else if (filter === 'approved') filtered = filtered.filter(tx => tx.status === 'APPROVED' || tx.status === 'SAFE');
+    filtered = filtered.filter(tx => (tx.risk_score * 100) >= minRisk);
+    if (searchQuery.trim() !== '') {
+      const q = searchQuery.toLowerCase();
+      filtered = filtered.filter(tx => 
+        tx.user_id.toLowerCase().includes(q) || 
+        (tx.user?.name && tx.user.name.toLowerCase().includes(q)) ||
+        tx.merchant_name.toLowerCase().includes(q)
+      );
+    }
+    const userGroups: Record<string, APITransaction[]> = {};
+    filtered.forEach(tx => {
+      if (!userGroups[tx.user_id]) userGroups[tx.user_id] = [];
+      userGroups[tx.user_id].push(tx);
+    });
+    return Object.keys(userGroups).map(uid => {
+      const group = userGroups[uid];
+      group.sort((a, b) => (b.risk_score || 0) - (a.risk_score || 0));
+      const totalAmount = group.reduce((sum, tx) => sum + (tx.amount || 0), 0);
+      return { mainTx: group[0], allTxs: group, userId: uid, totalAmount, eventCount: group.length };
+    }).sort((a, b) => (b.mainTx.risk_score || 0) - (a.mainTx.risk_score || 0));
+  }, [transactions, filter, searchQuery, minRisk]);
+
+  const handleSelectItem = (item: any) => {
+    const alertMatch = alerts.find(a => a.user_id === item.user_id && (a.status === 'FLAGGED' || a.status === 'UNDER_REVIEW'));
+    if (alertMatch) setSelectedAlert(alertMatch);
+    else {
+      setSelectedAlert({
+        id: 0, user_id: item.user_id, risk_score: item.risk_score,
+        risk_level: item.risk_score > 0.7 ? 'High' : 'Medium',
+        reason: "Investigación manual", status: item.status, created_at: item.timestamp,
+        user: item.user || { id: item.user_id, name: item.user_id, risk_score: item.risk_score }
+      });
+    }
+  };
+
+  const toggleUserExpansion = (userId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const newExpanded = new Set(expandedUsers);
+    if (newExpanded.has(userId)) newExpanded.delete(userId);
+    else newExpanded.add(userId);
+    setExpandedUsers(newExpanded);
+  };
+
+  if (loading) return (
+    <div className="flex items-center justify-center h-screen bg-slate-50">
+      <div className="flex flex-col items-center gap-4">
+        <Loader2 size={48} className="text-indigo-600 animate-spin" />
+        <p className="text-xs font-black text-slate-400 uppercase tracking-[0.3em]">Cifrando Inteligencia...</p>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="flex flex-col gap-6 animate-in fade-in duration-700">
-      {/* Header Section with Toggle */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between px-2 gap-4">
+    <div className="flex flex-col gap-6 h-[calc(100vh-120px)] overflow-hidden relative animate-in fade-in duration-700 bg-slate-50/50">
+      
+      {/* HEADER */}
+      <div className="flex items-center justify-between px-6 pt-4 flex-shrink-0">
         <div>
-          <p className="label-sm text-[hsl(var(--primary))] mb-1">{t('elite_monitoring')}</p>
-          <h1 className="title-h1">{t('strategic_analysis')}</h1>
+          <h1 className="text-3xl font-black text-slate-900 tracking-tighter uppercase italic leading-none">Centro de Riesgo</h1>
+          <p className="text-[11px] font-black text-indigo-600 uppercase tracking-[0.4em] opacity-60 mt-1">Sentinel SOC Forensics</p>
         </div>
-
-        <div className="flex items-center gap-4">
-          {/* Global / Individual Toggle */}
-          <div className="bg-slate-100 p-1 rounded-[var(--radius)] flex items-center border border-slate-200 shadow-inner">
-            <button 
-              onClick={() => setViewMode('global')}
-              className={`px-6 py-2 text-[10px] font-black uppercase tracking-widest rounded-[calc(var(--radius)-4px)] transition-all ${
-                viewMode === 'global' ? 'bg-white text-[hsl(var(--primary))] shadow-sm' : 'text-slate-400 hover:text-slate-600'
-              }`}
-            >
-              {t('view_global')}
-            </button>
-            <button 
-              onClick={() => setViewMode('individual')}
-              className={`px-6 py-2 text-[10px] font-black uppercase tracking-widest rounded-[calc(var(--radius)-4px)] transition-all ${
-                viewMode === 'individual' ? 'bg-white text-[hsl(var(--primary))] shadow-sm' : 'text-slate-400 hover:text-slate-600'
-              }`}
-            >
-              {t('view_individual')}
-            </button>
-          </div>
-
-          <div className="hidden md:flex items-center gap-2 bg-white px-4 py-2.5 rounded-[var(--radius)] border border-slate-200 shadow-sm">
-            <div className="w-2 h-2 rounded-full bg-[hsl(var(--accent-success))] animate-pulse" />
-            <span className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Risk Feed Alive</span>
-          </div>
+        <div className="bg-white px-6 py-3 rounded-2xl border border-slate-100 shadow-xl flex items-center gap-4">
+          {isSaving || isResolving ? (
+            <div className="flex items-center gap-2"><Loader2 size={16} className="text-indigo-500 animate-spin" /><span className="text-xs font-black text-indigo-500 uppercase tracking-widest">Sincronizando...</span></div>
+          ) : (
+            <div className="flex items-center gap-3"><div className="w-3 h-3 rounded-full bg-green-500 animate-pulse" /><span className="text-xs font-black text-slate-500 uppercase tracking-widest italic">IA Activa</span></div>
+          )}
         </div>
       </div>
 
-      {/* Main Content Area */}
-      <div className="grid grid-cols-12 gap-5 min-h-[700px] overflow-hidden">
+      <div className="flex-1 grid grid-cols-12 gap-6 min-h-0 px-6 pb-6">
         
-        {/* SIDEBAR: MINI ALERT LIST + INVESTIGATION CARD */}
-        {viewMode === 'individual' && (
-          <div className="col-span-12 lg:col-span-4 flex flex-col gap-5 h-full overflow-hidden animate-in slide-in-from-left duration-500">
-            
-            {/* 1. COMPRESSED ALERT LIST */}
-            <div className="card-institucional !p-0 flex flex-col h-[380px] overflow-hidden">
-              <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-                <h3 className="label-sm">{t('table_title')}</h3>
-                <div className="relative">
-                  <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+        {/* LISTA IZQUIERDA (COMPACTADA) */}
+        <div className="col-span-12 lg:col-span-4 flex flex-col min-h-0">
+           <div className="card-institucional !p-0 flex-1 flex flex-col overflow-hidden shadow-2xl border-indigo-100/50 bg-white">
+              <div className="p-4 border-b border-slate-100 bg-white z-20 space-y-4 flex-shrink-0">
+                <div className="flex items-center justify-between h-[32px]">
+                  <h2 className="text-[10px] flex items-center gap-2 font-black tracking-[0.2em] text-slate-800 uppercase italic">
+                     <Layers size={14} className="text-indigo-600" />
+                     ENTIDADES
+                  </h2>
+                  <div className="bg-slate-100 p-0.5 rounded-xl flex items-center gap-0.5 h-full">
+                    {['all', 'flagged', 'approved'].map((t) => (
+                      <button key={t} onClick={() => setFilter(t as any)} className={`px-3 h-full text-[8px] font-black uppercase rounded-lg transition-all ${filter === t ? 'bg-white shadow-sm text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}>{t === 'all' ? 'Todo' : t === 'flagged' ? 'Filtro' : 'OK'}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="relative group h-[38px]">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input 
-                    type="text" 
-                    placeholder="Search..." 
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="pl-7 pr-2 py-1 text-[10px] bg-white border border-slate-200 rounded-lg outline-none focus:border-indigo-400 w-32" 
+                    type="text" placeholder="Buscar identidad..." value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full h-full bg-slate-50 border border-slate-100 rounded-xl pl-10 pr-4 text-[11px] font-bold text-slate-700 outline-none"
                   />
                 </div>
               </div>
-              
-              <div className="flex-1 overflow-y-auto custom-scrollbar">
-                {filteredAlerts.length > 0 ? (
-                  filteredAlerts.map(alert => (
-                    <div 
-                      key={alert.id}
-                      onClick={() => setSelectedAlert(alert)}
-                      className={`px-4 py-3 border-b border-slate-50 cursor-pointer transition-all flex items-center gap-3 ${
-                        selectedAlert?.id === alert.id ? 'bg-indigo-50/80 border-l-4 border-l-indigo-500' : 'hover:bg-slate-50 border-l-4 border-l-transparent'
-                      }`}
-                    >
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs ${
-                        selectedAlert?.id === alert.id ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-500'
-                      }`}>
-                        {alert.user.name.charAt(0)}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className={`text-[11px] font-black truncate ${selectedAlert?.id === alert.id ? 'text-indigo-900' : 'text-slate-900'}`}>{alert.user.name}</p>
-                        <p className="text-[9px] text-slate-400 font-medium">Risk: {Math.round(alert.risk_score * 100)}%</p>
-                      </div>
-                      <div className={`w-2 h-2 rounded-full ${alert.risk_level === 'High' ? 'bg-red-500' : 'bg-amber-500'}`} />
-                    </div>
-                  ))
-                ) : (
-                  <div className="flex flex-col items-center justify-center h-full text-slate-400 gap-2 opacity-50">
-                    <AlertCircle size={20} />
-                    <p className="text-[10px] font-bold uppercase">{t('waiting_investigation')}</p>
-                  </div>
-                )}
-              </div>
-            </div>
 
-            {/* 2. MINI INVESTIGATION CARD (Details for currently selected) */}
-            <div className="card-institucional !p-0 border-indigo-500/20 overflow-hidden shadow-indigo-100/50 flex-1 min-h-0 flex flex-col overflow-y-auto custom-scrollbar">
-               {selectedAlert ? (
-                 <>
-                   <div className="p-5 bg-indigo-600 text-white relative">
-                      <div className="absolute top-0 right-0 p-4 opacity-20"><Shield size={40} /></div>
-                      <div className="flex items-start gap-4 relative z-10">
-                        <div className="w-12 h-12 bg-white/20 rounded-xl flex items-center justify-center text-white text-xl font-black">
-                          {selectedAlert.user.name.charAt(0)}
-                        </div>
-                        <div className="flex-1">
-                          <h3 className="text-md font-black leading-none mb-1">{selectedAlert.user.name}</h3>
-                          <p className="text-[9px] text-indigo-100/70 font-medium tracking-tight truncate w-32">{selectedAlert.user_id}</p>
-                          <div className="mt-2 flex items-center gap-2">
-                            <span className="px-2 py-0.5 bg-white text-indigo-600 text-[8px] font-black rounded-lg">ID {selectedAlert.id}</span>
-                            <span className="px-2 py-0.5 bg-red-500 text-white text-[8px] font-black rounded-lg uppercase">{selectedAlert.risk_level}</span>
+              <div className="flex-1 overflow-y-auto container-snap scroll-smooth bg-white">
+                <div className="flex flex-col pb-10">
+                  {consolidatedData.map((entity: any) => {
+                    const { mainTx, userId, totalAmount, eventCount, allTxs } = entity;
+                    const isUserActive = selectedAlert?.user_id === userId;
+                    const isExpanded = expandedUsers.has(userId);
+                    return (
+                      <div key={userId} className="flex flex-col border-b border-slate-50 last:border-b-0">
+                        <div 
+                          className={`flex items-center transition-all duration-300 cursor-pointer group px-4 py-3 gap-3 ${isUserActive ? 'bg-indigo-600 text-white shadow-lg z-10' : 'hover:bg-slate-50 bg-white'}`}
+                          onClick={() => handleSelectItem(mainTx)}
+                        >
+                          <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 transition-all ${isUserActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-400'}`}><CreditCard size={18} /></div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between"><p className={`text-[13px] font-black truncate ${isUserActive ? 'text-white' : 'text-slate-900'}`}>{mainTx.user?.name || userId}</p><span className={`text-[12px] font-black ${isUserActive ? 'text-white' : 'text-slate-900'}`}>${totalAmount.toLocaleString()}</span></div>
+                            <div className="flex items-center justify-between mt-0.5">
+                               <div className="flex items-center gap-2">
+                                 <span className={`text-[9px] font-black uppercase tracking-widest ${isUserActive ? 'text-indigo-100 opacity-80' : 'text-slate-400'}`}>{eventCount} OPS</span>
+                                 {allTxs.length > 1 && (
+                                   <button onClick={(e) => toggleUserExpansion(userId, e)} className={`p-1 rounded-md transition-all ${isUserActive ? 'bg-white/20 text-white' : 'hover:bg-indigo-50 text-indigo-400'}`}>
+                                     {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                                   </button>
+                                 )}
+                               </div>
+                               <div className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${isUserActive ? 'bg-white/20 border-white/40 text-white' : (mainTx.risk_score > 0.7 ? 'bg-red-50 text-red-600 border-red-100' : 'bg-green-50 text-green-600 border-green-100')}`}>{Math.round((mainTx.risk_score || 0) * 100)}%</div>
+                            </div>
                           </div>
                         </div>
+                        {isExpanded && (
+                          <div className="bg-slate-50 p-2 space-y-1 shadow-inner border-b border-slate-100 animate-in slide-in-from-top-1 duration-200">
+                             {allTxs.map((subTx: any) => (
+                               <div key={subTx.id} className="flex items-center gap-3 px-4 py-2 rounded-lg bg-white border border-slate-100 hover:border-indigo-200 transition-all cursor-crosshair">
+                                  <div className="flex-1 min-w-0">
+                                     <div className="flex items-center justify-between"><p className="text-[11px] font-black text-slate-700 truncate">{subTx.merchant_name}</p><span className="text-[11px] font-black text-slate-900">${subTx.amount.toLocaleString()}</span></div>
+                                     <p className="text-[9px] font-black uppercase text-slate-400">{new Date(subTx.timestamp).toLocaleTimeString()}</p>
+                                  </div>
+                               </div>
+                             ))}
+                          </div>
+                        )}
                       </div>
-                   </div>
+                    );
+                  })}
+                </div>
+              </div>
+           </div>
+        </div>
 
-                   <div className="p-5 flex-1 flex flex-col gap-5">
-                      {/* Risk Section - Masterful Distribution */}
-                      <div className="bg-white rounded-[2rem] border border-slate-100 shadow-sm p-4 mx-1">
-                        <RiskDonut score={selectedAlert.risk_score} />
-                      </div>
-
-                      <div className="space-y-3 px-1">
-                        <div className="bg-slate-50/80 p-4 rounded-2xl border border-slate-100/50 flex flex-col items-center text-center">
-                           <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">{t('tx_type')}</p>
-                           <p className="text-sm font-bold text-slate-900 uppercase tracking-tighter">INTRA-BANK TRANSFER</p>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                           <div className="bg-slate-50/80 p-4 rounded-2xl border border-slate-100/50">
-                             <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">{t('col_amount')}</p>
-                             <p className="text-sm font-black text-slate-900">$1,420.50</p>
-                           </div>
-                           <div className="bg-slate-50/80 p-4 rounded-2xl border border-slate-100/50">
-                             <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">{t('col_status')}</p>
-                             <span className="text-[10px] font-black text-amber-600 bg-amber-50 px-2 py-0.5 rounded-lg border border-amber-100 uppercase">PENDING</span>
-                           </div>
-                        </div>
-                      </div>
-
-                      {/* COMPRESSED ACTION BUTTONS */}
-                      <div className="grid grid-cols-2 gap-3 pt-2">
-                        <button 
-                          onClick={() => handleResolve('approved')}
-                          className="py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-xl text-[10px] font-black uppercase tracking-widest shadow-md transition-all flex items-center justify-center gap-2"
-                        >
-                          <CheckCircle2 size={12} />
-                          {t('resolve_approve')}
-                        </button>
-                        <button 
-                          onClick={() => handleResolve('suspended')}
-                          className="py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-[10px] font-black uppercase tracking-widest shadow-md transition-all flex items-center justify-center gap-2"
-                        >
-                          <X size={12} />
-                          {t('suspend_account')}
-                        </button>
-                      </div>
-                   </div>
-                 </>
-               ) : (
-                 <div className="flex-1 flex flex-col items-center justify-center p-10 text-center gap-4">
-                    <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center text-slate-200">
-                      <UserIcon size={32} />
-                    </div>
-                    <div>
-                      <p className="text-xs font-bold text-slate-400 uppercase mb-2">{t('waiting_selection_title')}</p>
-                      <p className="text-[10px] text-slate-400 leading-relaxed">
-                        {t('waiting_selection_desc')}
-                      </p>
-                    </div>
-                    <Link 
-                      href="/"
-                      className="inline-flex items-center gap-2 mt-4 text-indigo-600 text-[10px] font-black uppercase tracking-widest hover:gap-3 transition-all"
-                    >
-                      {t('back_to_dashboard')} <ArrowRight size={12} />
-                    </Link>
-                 </div>
-               )}
-            </div>
-          </div>
-        )}
-
-        {/* ANALYTICAL MODULES AREA */}
-        <div className={`${viewMode === 'individual' ? 'col-span-12 lg:col-span-8' : 'col-span-12'} flex flex-col gap-5 transition-all duration-500 overflow-y-auto custom-scrollbar pr-2 pb-4`}>
+        {/* PANEL DERECHO (RESTO DE HERRAMIENTAS) */}
+        <div className="col-span-12 lg:col-span-8 flex flex-col gap-6 overflow-y-auto custom-scrollbar pr-2">
           
-          <div className="grid grid-cols-12 gap-5">
-            {/* MODULE 1: AI Sensitivity (Morphs size) */}
-            <div className={`${viewMode === 'individual' ? 'col-span-12' : 'col-span-12 xl:col-span-8'} card-institucional !p-8 group`}>
-              <div className="flex items-center gap-4 mb-6">
-                <div className="w-12 h-12 bg-[hsla(var(--primary),0.05)] rounded-2xl flex items-center justify-center text-[hsl(var(--primary))] shadow-sm">
-                  <Cpu size={22} />
-                </div>
-                <div>
-                  <h2 className="title-h2">{t('ai_tuning')}</h2>
-                  <p className="label-sm mt-1">Calibración de Redes Neuronales</p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-10">
-                 <div className="space-y-4">
-                    <div className="flex justify-between text-[10px] font-black text-slate-400 uppercase tracking-[0.1em]">
-                      <span>{t('node_jump_threshold')}</span>
-                      <span className="text-[hsl(var(--primary))]">{sensitivity}%</span>
-                    </div>
-                    <input type="range" value={sensitivity} onChange={(e) => setSensitivity(parseInt(e.target.value))} className="w-full h-1.5 bg-slate-100 rounded-lg appearance-none cursor-pointer accent-[hsl(var(--primary))]" />
-                 </div>
-                 <div className="space-y-4">
-                    <div className="flex justify-between text-[10px] font-black text-slate-400 uppercase tracking-[0.1em]">
-                      <span>{t('llm_strictness')}</span>
-                      <span className="text-[hsl(var(--primary))]">{llmStrictness}%</span>
-                    </div>
-                    <input type="range" value={llmStrictness} onChange={(e) => setLlmStrictness(parseInt(e.target.value))} className="w-full h-1.5 bg-slate-100 rounded-lg appearance-none cursor-pointer accent-[hsl(var(--primary))]" />
-                 </div>
-                 <div className="space-y-4">
-                    <div className="flex justify-between text-[10px] font-black text-slate-400 uppercase tracking-[0.1em]">
-                      <span>{t('anomaly_detection')}</span>
-                      <span className="text-[hsl(var(--primary))]">{anomalyThreshold}%</span>
-                    </div>
-                    <input type="range" value={anomalyThreshold} onChange={(e) => setAnomalyThreshold(parseInt(e.target.value))} className="w-full h-1.5 bg-slate-100 rounded-lg appearance-none cursor-pointer accent-[hsl(var(--primary))]" />
-                 </div>
-              </div>
-            </div>
-
-            {/* MODULE 2: Blast Radius */}
-            <div className={`${viewMode === 'individual' ? 'col-span-12 md:col-span-6' : 'col-span-12 md:col-span-6 xl:col-span-4'} card-institucional !bg-[#0a0a0b] text-white !border-slate-800 relative overflow-hidden group`}>
-              <div className="absolute top-0 right-0 w-24 h-24 bg-[hsla(var(--primary),0.05)] blur-[40px] group-hover:bg-[hsla(var(--primary),0.1)] transition-colors" />
-              <div className="flex items-center gap-3 mb-6 relative z-10">
-                <div className="p-2 bg-white/5 rounded-lg text-[hsl(var(--primary))] border border-white/10">
-                  <Network size={16} />
-                </div>
-                <h3 className="title-h2 text-slate-400 text-xs">{t('blast_radius_title')}</h3>
-              </div>
-              <div className="flex flex-col items-center justify-center py-4 relative z-10">
-                 <div className="relative">
-                    <div className="w-32 h-32 rounded-full border border-[hsla(var(--primary),0.2)] animate-pulse-soft" />
-                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
-                      <div className="w-8 h-8 bg-[hsl(var(--primary))] rounded-full flex items-center justify-center shadow-lg shadow-[hsla(var(--primary),0.5)]"><AlertCircle size={16} /></div>
-                    </div>
-                 </div>
-                 <div className="mt-8 text-center">
-                    <p className="text-kpi">{viewMode === 'individual' && selectedAlert ? '7.1' : '4.2'} <span className="label-sm ml-2">{t('label_avg_hops')}</span></p>
-                    <p className="body-text mt-3 italic px-4">"{t('desc_blast_radius')}"</p>
-                 </div>
-              </div>
-            </div>
-
-            {/* MODULE 3: Behavioral Biometrics */}
-            <div className={`${viewMode === 'individual' ? 'col-span-12 md:col-span-6' : 'col-span-12 md:col-span-6 xl:col-span-4'} card-institucional group`}>
-              <div className="flex items-center justify-between mb-8">
-                <div className="flex items-center gap-3 text-slate-900 border-l-4 border-[hsl(var(--primary))] pl-3">
-                  <Fingerprint size={20} className="text-[hsl(var(--primary))]" />
-                  <h3 className="title-h2">{t('biometrics_title')}</h3>
-                </div>
-              </div>
-              
-              <div className="relative h-24 bg-slate-50 rounded-[var(--radius)] overflow-hidden mb-8 border border-slate-100 shadow-inner">
-                 <div className="absolute inset-0 bg-gradient-to-b from-[hsla(var(--primary),0.1)] via-transparent to-transparent animate-scan z-10" />
-                 <div className="h-full flex items-end gap-1.5 px-6 pt-6">
-                    {[10, 40, 20, 60, 30, 80, 40, 50, 45, 70, 30, 60].map((v, i) => (
-                      <div key={i} className="flex-1 bg-[hsla(var(--primary),0.2)] rounded-t-lg transition-all duration-700 group-hover:bg-[hsl(var(--primary))]" style={{ height: `${v}%` }} />
-                    ))}
-                 </div>
-              </div>
-              
-              <div className="grid grid-cols-2 text-center gap-4">
-                 <div className="bg-slate-50 p-4 rounded-[var(--radius)] border border-slate-100 flex flex-col items-center">
-                    <p className="label-sm mb-1">{t('human_cadence')}</p>
-                    <p className="text-kpi text-2xl">{viewMode === 'individual' && selectedAlert ? '12.2%' : '92.4%'}</p>
-                 </div>
-                 <div className="bg-red-50 p-4 rounded-[var(--radius)] border border-red-100 flex flex-col items-center">
-                    <p className="label-sm text-red-500 mb-1">{t('bot_pattern')}</p>
-                    <p className="text-kpi text-red-600 text-2xl">{viewMode === 'individual' && selectedAlert ? '87.8%' : '7.6%'}</p>
-                 </div>
-              </div>
-            </div>
-
-            {/* MODULE 4: Fiat-to-Crypto Leakage */}
-            <div className={`${viewMode === 'individual' ? 'col-span-12 md:col-span-6' : 'col-span-12 xl:col-span-5'} card-institucional !pb-8 group`}>
-               <div className="flex items-center gap-4 mb-6">
-                  <div className="w-10 h-10 bg-[hsla(var(--primary),0.05)] rounded-xl flex items-center justify-center text-[hsl(var(--primary))]">
-                    <Globe size={18} />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+             
+             {/* PANEL DE DECISIÓN */}
+             <div className="card-institucional !p-0 overflow-hidden flex flex-col shadow-2xl bg-white border border-slate-100 h-fit relative">
+                {selectedAlert ? (
+                   <>
+                     <div className="p-8 bg-indigo-600 text-white relative">
+                        <div className="absolute top-0 right-0 p-8 opacity-10"><Shield size={80} /></div>
+                        <div className="flex items-center justify-between relative z-10">
+                           <div className="flex items-center gap-6">
+                              <div className="w-20 h-20 bg-white/20 rounded-3xl flex items-center justify-center text-4xl font-black backdrop-blur-xl border border-white/20 shadow-2xl">{selectedAlert.user.name.charAt(0)}</div>
+                              <div>
+                                 <h3 className="text-2xl font-black uppercase italic tracking-tighter leading-tight">{selectedAlert.user.name}</h3>
+                                 <div className="flex items-center gap-3 mt-1">
+                                    <p className="text-sm text-indigo-100 opacity-70 font-black tracking-[0.2em]">{selectedAlert.user_id}</p>
+                                    <div className="h-4 w-[1px] bg-white/20" />
+                                    <div className="flex items-center gap-1.5"><Globe size={12} className="text-indigo-200" /><span className="text-[10px] font-black uppercase tracking-widest text-indigo-100/80 italic">USA (VA)</span></div>
+                                 </div>
+                              </div>
+                           </div>
+                           <div className="text-right flex flex-col items-end gap-1">
+                              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-indigo-200 opacity-60">Forense IP</span>
+                              <span className="text-xs font-mono font-black text-white/90 bg-white/10 px-3 py-1 rounded-lg border border-white/10">192.168.1.104</span>
+                           </div>
+                        </div>
+                     </div>
+                     <div className="p-8 flex flex-col gap-8 bg-white relative">
+                        <div className="flex justify-center bg-slate-50/50 rounded-[4rem] py-10 shadow-inner border border-slate-100">
+                           <RiskDonut score={selectedAlert.risk_score} />
+                        </div>
+                        <div className="space-y-5">
+                           <div className="flex items-center gap-2 border-b border-slate-100 pb-2"><Shield size={16} className="text-indigo-600" /><h4 className="text-xs font-black uppercase tracking-widest text-slate-900">Factores de Riesgo y Anomalías</h4></div>
+                           <div className="space-y-3">
+                              {[
+                                { label: 'Graph Contamination Detected', level: 'LIVE', color: 'bg-red-500', bg: 'bg-red-50', text: 'text-red-600' },
+                                { label: 'IP/Device Fingerprint Mismatch', level: 'HIGH', color: 'bg-red-400', bg: 'bg-slate-50', text: 'text-slate-600' },
+                                { label: 'Unusual Velocity (3 tx/min)', level: 'MEDIUM', color: 'bg-amber-400', bg: 'bg-slate-50', text: 'text-slate-600' },
+                                { label: 'High Risk Country (Geo-Fencing)', level: 'HIGH', color: 'bg-red-500', bg: 'bg-red-50', text: 'text-red-600' }
+                              ].map((f, i) => (
+                                <div key={i} className={`flex items-center justify-between p-4 rounded-2xl border border-slate-100 ${f.bg} shadow-sm transition-all hover:scale-[1.01]`}>
+                                   <div className="flex items-center gap-3"><div className={`w-2.5 h-2.5 rounded-full ${f.color} animate-pulse`} /><span className={`text-[13px] font-black ${f.text}`}>{f.label}</span></div>
+                                   <span className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-xl border ${f.level === 'LIVE' ? 'bg-red-600 text-white border-red-700' : 'bg-white text-slate-400 border-slate-200'}`}>{f.level}</span>
+                                </div>
+                              ))}
+                           </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                           <button onClick={() => handleResolveAction('approved')} className="py-5 bg-green-500 text-white rounded-[2rem] text-sm font-black uppercase tracking-widest shadow-xl shadow-green-100 hover:bg-green-600 transition-all flex items-center justify-center gap-3"><CheckCircle2 size={20} />Aprobar</button>
+                           <button onClick={() => handleResolveAction('suspended')} className="py-5 bg-red-600 text-white rounded-[2rem] text-sm font-black uppercase tracking-widest shadow-xl shadow-red-100 hover:bg-red-700 transition-all flex items-center justify-center gap-3"><X size={20} />Suspender</button>
+                        </div>
+                     </div>
+                   </>
+                ) : (
+                  <div className="flex-1 flex flex-col items-center justify-center p-12 text-center gap-6 min-h-[500px] bg-slate-50/30 m-8 rounded-[4rem] border-2 border-dashed border-slate-200">
+                     <div className="w-24 h-24 bg-white rounded-full flex items-center justify-center text-slate-200 shadow-xl"><UserIcon size={48} /></div>
+                     <p className="text-sm font-black text-slate-400 uppercase tracking-widest italic px-12 leading-relaxed">Seleccione una entidad para iniciar el diagnóstico forense</p>
                   </div>
-                  <h2 className="title-h2">{t('fiat_leak_title')}</h2>
-               </div>
-              
-              <div className="flex items-center justify-around h-32 mb-8 bg-[hsl(var(--background))] rounded-[var(--radius)] border border-dashed border-slate-200 shadow-inner p-6">
-                 <div className="flex flex-col items-center gap-2">
-                   <div className="p-3 bg-white rounded-xl shadow-sm border border-slate-100"><Database className="text-slate-400" size={24} /></div>
-                   <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">FIAT BANK</span>
-                 </div>
-                 <div className="flex-1 max-w-[100px] h-1 bg-slate-200 relative rounded-full overflow-hidden mx-4">
-                    <div className="absolute inset-y-0 left-0 bg-[hsl(var(--accent-destructive))] w-full animate-[flow_2s_infinite]" />
-                 </div>
-                 <div className="flex flex-col items-center gap-2">
-                   <div className="p-3 bg-white rounded-xl shadow-sm border border-[hsla(var(--primary),0.2)]"><Zap className="text-[hsl(var(--primary))]" size={24} /></div>
-                   <span className="text-[10px] font-black text-[hsl(var(--primary))] uppercase tracking-widest">CRYPTO NODE</span>
-                 </div>
-              </div>
-              <div className="flex justify-between items-center px-4 py-4 bg-slate-50/50 rounded-2xl border border-slate-100">
-                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Destinatario:</span>
-                <span className="text-[11px] font-black text-slate-900 truncate ml-4 tracking-tighter">Mixing.Pool.Monero_Node9</span>
-              </div>
-            </div>
+                )}
+             </div>
 
-            {/* MODULE 5: Compliance Audit */}
-            <div className={`${viewMode === 'individual' ? 'col-span-12 md:col-span-6' : 'col-span-12 xl:col-span-3'} card-institucional !bg-[hsla(var(--primary),0.02)] !border-[hsla(var(--primary),0.1)] flex flex-col justify-between`}>
-              <div>
-                <div className="flex items-center gap-3 text-[hsl(var(--primary))] border-b border-[hsla(var(--primary),0.1)] pb-4 mb-6">
-                  <FileCheck size={20} />
-                  <h3 className="title-h2 text-[hsl(var(--primary))]">{t('compliance_audit')}</h3>
+             {/* COLUMNA HERRAMIENTAS */}
+             <div className="flex flex-col gap-6">
+                <div className="card-institucional !p-7 flex flex-col gap-7 shadow-2xl bg-white border border-slate-100 h-[380px]">
+                   <div className="flex items-center gap-3 border-b border-slate-100 pb-5">
+                      <div className="w-12 h-12 bg-indigo-600 rounded-2xl flex items-center justify-center text-white shadow-xl"><Cpu size={24} className="animate-pulse" /></div>
+                      <div><h3 className="text-lg font-black text-slate-900 uppercase italic tracking-tighter">Calibración Neural</h3><p className="text-[10px] font-black text-indigo-600 uppercase tracking-widest">IA Engine Control</p></div>
+                   </div>
+                   <div className="space-y-6 flex-1 flex flex-col justify-center">
+                      {[
+                         { id: 'node_jump', label: 'Umbral de Nodos en Red' },
+                         { id: 'llm_strictness', label: 'Rigurosidad del Motor LLM' },
+                         { id: 'anomaly_threshold', label: 'Sensibilidad de Anomalía' }
+                      ].map(p => (
+                         <div key={p.id} className="space-y-3">
+                            <div className="flex justify-between items-center"><span className="text-[11px] font-black text-slate-600 uppercase tracking-widest">{p.label}</span><span className="text-xs font-black text-indigo-600 bg-indigo-50 px-3 py-1 rounded-xl border border-indigo-100 shadow-sm">{localConfig[p.id as keyof typeof localConfig]}%</span></div>
+                            <input type="range" value={localConfig[p.id as keyof typeof localConfig]} onChange={(e) => handleSliderChange(p.id as any, parseInt(e.target.value))} className="w-full h-2 bg-slate-100 rounded-lg appearance-none cursor-pointer accent-indigo-600" />
+                         </div>
+                      ))}
+                   </div>
                 </div>
-                <p className="body-text mb-8">{t('desc_compliance')}</p>
-              </div>
 
-              <div className="space-y-4">
-                 <div className="p-4 bg-white rounded-2xl border border-[hsla(var(--primary),0.1)] shadow-sm flex items-center justify-between">
-                    <span className="text-[10px] font-black text-slate-400 uppercase tracking-tighter italic">Auto-SAR Score</span>
-                    <span className="font-black text-[hsl(var(--primary))] text-xl tracking-tighter">99.8%</span>
-                 </div>
-                 <button className="w-full py-4 bg-[hsl(var(--primary))] text-white rounded-[calc(var(--radius)-1rem)] text-[10px] font-black uppercase tracking-widest hover:brightness-110 shadow-xl transition-all active:scale-95">
-                    {t('label_download_log')}
-                 </button>
-              </div>
-            </div>
+                <div className="card-institucional !bg-[#0f172a] text-white !border-slate-800 !p-8 flex flex-col justify-between shadow-2xl relative overflow-hidden h-[240px]">
+                   <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/10 blur-[100px] -mr-32 -mt-32" />
+                   <div className="flex items-center gap-3 mb-4 relative z-10"><Network size={24} className="text-indigo-400" /><h3 className="text-[11px] font-black uppercase tracking-[0.2em] text-slate-400 italic">Blast Radius</h3></div>
+                   <div className="py-2 text-center relative z-10"><p className="text-5xl font-black text-indigo-400 tracking-tighter leading-none">4.2 <span className="text-xs text-slate-500 uppercase tracking-[0.5em] ml-3">Avg Hops</span></p></div>
+                   <div className="w-full bg-white/5 h-2.5 rounded-full overflow-hidden mt-4 relative z-10 border border-white/5"><div className="w-2/3 h-full bg-indigo-500 animate-pulse shadow-[0_0_15px_rgba(99,102,241,0.5)]" /></div>
+                </div>
 
+                <div className="card-institucional !p-7 flex flex-col justify-between shadow-2xl bg-white border border-slate-100 min-h-[300px]">
+                   <div className="flex items-center gap-3 mb-6"><Fingerprint size={24} className="text-indigo-600" /><h3 className="text-[11px] font-black uppercase tracking-[0.2em] text-slate-900 italic">Biometría Dinámica</h3></div>
+                   <div className="flex items-end gap-2 h-24 mb-6 px-4 bg-slate-50 rounded-2xl p-4 shadow-inner border border-slate-100">
+                      {[40, 70, 45, 90, 60, 30, 85, 45, 75, 55, 95, 65, 80, 50, 70, 40].map((v, i) => <div key={i} className="flex-1 bg-slate-200 rounded-t-lg hover:bg-indigo-600 transition-all cursor-crosshair" style={{ height: `${v}%` }} />)}
+                   </div>
+                   <div className="grid grid-cols-2 gap-3">
+                      <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100"><p className="text-[8px] font-black text-slate-400 uppercase mb-0.5">Human Cadence</p><p className="text-lg font-black text-slate-900 tracking-tighter">92.4%</p></div>
+                      <div className="p-3 bg-red-50 rounded-2xl border border-red-100"><p className="text-[8px] font-black text-red-400 uppercase mb-0.5">Bot Pattern</p><p className="text-lg font-black text-red-600 tracking-tighter">7.6%</p></div>
+                   </div>
+                </div>
+             </div>
+
+             {/* SENTINEL AUDIT STREAM */}
+             <div className="col-span-1 md:col-span-2 card-institucional !p-7 flex flex-col gap-6 shadow-2xl border-slate-100 bg-white mb-10 h-fit">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-5">
+                   <div className="flex items-center gap-3"><Terminal size={20} className="text-indigo-600" /><h3 className="text-[11px] font-black uppercase tracking-[0.2em] text-slate-900 italic">Sentinel Audit Stream</h3></div>
+                   <div className="flex items-center gap-2 px-3 py-1 bg-green-50 rounded-xl border border-green-100"><div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" /><span className="text-[9px] font-black text-green-600 uppercase tracking-widest">Live Sync</span></div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-slate-50 p-6 rounded-[2rem] border border-slate-100 shadow-inner">
+                   <div className="space-y-3">
+                      <p className="flex justify-between text-indigo-600 font-black text-[9px] uppercase border-b border-indigo-100 pb-1.5 tracking-widest"><span>Core Status</span><span>Active</span></p>
+                      <div className="space-y-1.5 font-mono text-[10px] text-slate-600 font-bold opacity-80">
+                        <p className="flex justify-between"><span>&gt; AI Engine</span><span className="text-green-600">STABLE</span></p>
+                        <p className="flex justify-between"><span>&gt; GraphDB</span><span className="text-green-600">SYNC</span></p>
+                      </div>
+                   </div>
+                   <div className="space-y-3 border-l border-slate-200 pl-6">
+                      <p className="flex justify-between text-indigo-600 font-black text-[9px] uppercase border-b border-indigo-100 pb-1.5 tracking-widest"><span>Node Health</span><span>Optimal</span></p>
+                      <div className="space-y-1.5 font-mono text-[10px] text-slate-600 font-bold opacity-80">
+                        <p className="flex justify-between"><span>&gt; Connectivity</span><span className="text-green-600">99.9%</span></p>
+                        <p className="flex justify-between"><span>&gt; SAR Logic</span><span className="text-indigo-600">READY</span></p>
+                      </div>
+                   </div>
+                   <div className="space-y-3 border-l border-slate-200 pl-6">
+                      <p className="flex justify-between text-indigo-600 font-black text-[9px] uppercase border-b border-indigo-100 pb-1.5 tracking-widest"><span>Latency</span><span>Real-time</span></p>
+                      <div className="space-y-1.5 font-mono text-[10px] text-slate-600 font-bold opacity-80">
+                        <p className="flex justify-between"><span>&gt; Scan Speed</span><span className="text-indigo-600">12ms</span></p>
+                        <p className="flex justify-between"><span>&gt; Alert Flow</span><span className="text-green-600">LIVE</span></p>
+                      </div>
+                   </div>
+                </div>
+             </div>
           </div>
 
         </div>
-
       </div>
     </div>
   );
